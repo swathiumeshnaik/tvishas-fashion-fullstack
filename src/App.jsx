@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import Admin from './admin/Admin.jsx';
+import Auth,{getUser} from './auth/Auth.jsx';
 import { loadLocalProducts } from './lib/db.js';
 import data from './data/products.json';
 import { buyLink, emailLink, smsLink, cardNote, cardCat, isKids, sizeOptions, ORDER_EMAIL } from './lib/shop.js';
@@ -48,6 +49,9 @@ export default function App(){
   const [hash,setHash]=useState(location.hash);
   useEffect(()=>{const h=()=>setHash(location.hash);addEventListener('hashchange',h);return()=>removeEventListener('hashchange',h);},[]);
   if(hash.startsWith('#/admin'))return <Admin/>;
+  if(hash.startsWith('#/login'))return <Auth mode="login"/>;
+  if(hash.startsWith('#/register'))return <Auth mode="register"/>;
+  if(hash.startsWith('#/profile'))return <Auth mode="profile"/>;
   const [cat,setCat]=useState('all');
   const [q,setQ]=useState(''); const [sort,setSort]=useState('new');
   const [shown,setShown]=useState(24); const [quick,setQuick]=useState(null);
@@ -79,6 +83,7 @@ export default function App(){
       {[['shop','Shop'],['how','How to order'],['about','About'],['custom','Custom']].map(([id,label])=>
         <a key={id} href={'#'+id} onClick={e=>{e.preventDefault();scrollTo(id);}}>{label}</a>)}
       <a href="#shop" onClick={e=>{e.preventDefault();pick('chiguru');}}>Chiguru</a>
+      <a href={getUser()?'#/profile':'#/login'}>{getUser()?'Profile':'Login'}</a>
     </nav>
     <a className="wa-head" href={WA} target="_blank" rel="noopener"><span>Order now</span></a>
   </div></div></header>

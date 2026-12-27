@@ -105,3 +105,11 @@ Option A (easiest): Netlify frontend + Render/Railway backend.
    at registrar add Netlify DNS / CNAME `www` + A/ALIAS apex as Netlify shows; add `api` CNAME to Render/Railway host. HTTPS auto.
 Option B (one server): VPS (Hetzner/DigitalOcean) → `npm run build && npm start` behind Nginx/Caddy
 reverse proxy, domain A record → server IP, Caddy auto-HTTPS. SQLite file persists on disk; back it up.
+
+## Login & user data (Node project)
+- Users saved in SQLite `users` table; passwords scrypt-hashed, never plain.
+- Register `#/register`, login `#/login`, profile + my orders `#/profile`.
+- Roles: `customer` (own profile/orders) and `admin` (products, stock, all orders, users list).
+- Admin account is seeded from `.env` `ADMIN_EMAIL` + `ADMIN_PASSWORD` on first start. Set a strong `JWT_SECRET` too.
+- API: `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`, `PUT /api/auth/profile`, `GET /api/my/orders`, `GET /api/users` (admin).
+- Orders created while logged in are linked via `orders.user_id`; admin can link by customer email.

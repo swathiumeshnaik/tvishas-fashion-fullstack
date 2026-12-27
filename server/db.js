@@ -12,6 +12,9 @@ CREATE TABLE IF NOT EXISTS products(
  id TEXT PRIMARY KEY, title TEXT NOT NULL, cat TEXT, img TEXT, size TEXT,
  price TEXT, qty INTEGER, stock TEXT DEFAULT 'made-to-order', url TEXT,
  kw TEXT, detail TEXT, date TEXT, local INTEGER DEFAULT 0, edited INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS users(
+ id TEXT PRIMARY KEY, name TEXT, email TEXT UNIQUE NOT NULL, phone TEXT, address TEXT,
+ password_hash TEXT NOT NULL, role TEXT DEFAULT 'customer', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS orders(
  id TEXT PRIMARY KEY, customer TEXT, phone TEXT, product TEXT, size TEXT,
  qty INTEGER DEFAULT 1, total REAL, advance REAL, status TEXT DEFAULT 'Confirmed',
@@ -34,3 +37,7 @@ if (!count) {
 }
 export const productRow = r => r && ({ ...r, local: !!r.local, edited: !!r.edited, qty: r.qty ?? '' });
 export const orderRow = r => r && ({ ...r, balance: (Number(r.total) || 0) - (Number(r.advance) || 0) });
+
+// migration: link orders to users
+try{db.exec('ALTER TABLE orders ADD COLUMN user_id TEXT REFERENCES users(id)');}catch{}
+export const userRow=r=>r&&({id:r.id,name:r.name,email:r.email,phone:r.phone||'',address:r.address||'',role:r.role,created_at:r.created_at});

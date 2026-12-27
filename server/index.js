@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db, productRow, orderRow } from './db.js';
+import { db, productRow, orderRow, userRow } from './db.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const app = express();
@@ -15,12 +15,61 @@ app.use(cors({ origin: (process.env.CORS_ORIGIN || '*').split(',') }));
 app.use(express.json({ limit: '5mb' }));
 
 const uid = () => 'id-' + Date.now().toString(36) + '-' + crypto.randomBytes(3).toString('hex');
-function auth(req, res, next) {
-  if (!ADMIN_PASSWORD) return next(); // local dev only; set ADMIN_PASSWORD in production
-  const given = req.headers['x-admin-password'] || (req.headers.authorization || '').replace(/^Bearer /, '');
-  if (given !== ADMIN_PASSWORD) return res.status(401).json({ error: 'Admin password required' });
-  next();
-}
+// --- Auth: scrypt password hash + HMAC-signed JWT (no extra deps) ---
+const JWT_SECRET = process.env.JWT_SECRET || ADMIN_PASSWORD || 'local-dev-secret-change-me';
+const hashPw = pw => { const salt = crypto.randomBytes(16).toString('hex');
+  return salt + ':' + crypto.scryptSync(pw, salt, 64).toString('hex'); };
+const checkPw = (pw, stored) => { const [salt, hash] = String(stored||'').split(':');
+  if (!salt || !hash) return false;
+  return crypto.timingSafeEqual(Buffer.from(hash,'hex'), crypto.scryptSync(pw, salt, 64)); };
+const b64 = o => Buffer.from(JSON.stringify(o)).toString('base64url');
+const signToken = u => { const h=b64({alg:'HS256',typ:'JWT'});
+  const body=b64({sub:u.id,email:u.email,role:u.role,exp:Math.floor(Date.now()/1000)+7*86400});
+  const sig=crypto.createHmac('sha256',JWT_SECRET).update(h+'.'+body).digest('base64url');
+  return h+'.'+body+'.'+sig; };
+function currentUser(req){ const t=(req.headers.authorization||'').replace(/^Bearer /,'');
+  const parts=t.split('.'); if(parts.length!==3) return null;
+  const sig=crypto.createHmac('sha256',JWT_SECRET).update(parts[0]+'.'+parts[1]).digest('base64url');
+  if(sig!==parts[2]) return null;
+  try{ const payload=JSON.parse(Buffer.from(parts[1],'base64url'));
+    if(payload.exp < Date.now()/1000) return null;
+    return db.prepare('SELECT * FROM users WHERE id=?').get(payload.sub) || null; }catch{ return null; } }
+function auth(req,res,next){ // admin only: JWT role=admin, or legacy admin password
+  const u=currentUser(req); if(u?.role==='admin'){req.user=u;return next();}
+  if(ADMIN_PASSWORD && req.headers['x-admin-password']===ADMIN_PASSWORD) return next();
+  if(!ADMIN_PASSWORD && !db.prepare("SELECT COUNT(*) c FROM users WHERE role='admin'").get().c) return next(); // first-run local only
+  return res.status(401).json({error:'Admin login required'}); }
+function requireLogin(req,res,next){ const u=currentUser(req);
+  if(!u) return res.status(401).json({error:'Login required'}); req.user=u; next(); }
+// Seed admin from env
+if(process.env.ADMIN_EMAIL && ADMIN_PASSWORD &&
+   !db.prepare('SELECT id FROM users WHERE lower(email)=lower(?)').get(process.env.ADMIN_EMAIL)){
+  db.prepare('INSERT INTO users(id,name,email,password_hash,role) VALUES(?,?,?,?,?)')
+    .run(uid(),'Admin',process.env.ADMIN_EMAIL.toLowerCase(),hashPw(ADMIN_PASSWORD),'admin'); }
+app.post('/api/auth/register',(req,res)=>{ const {name='',email='',phone='',address='',password=''}=req.body||{};
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({error:'Valid email required'});
+  if(password.length<6) return res.status(400).json({error:'Password must be at least 6 characters'});
+  if(db.prepare('SELECT id FROM users WHERE lower(email)=lower(?)').get(email))
+    return res.status(409).json({error:'Email already registered, please login'});
+  const id=uid();
+  db.prepare('INSERT INTO users(id,name,email,phone,address,password_hash,role) VALUES(?,?,?,?,?,?,?)')
+    .run(id,name,email.toLowerCase(),phone,address,hashPw(password),'customer');
+  const u=db.prepare('SELECT * FROM users WHERE id=?').get(id);
+  res.status(201).json({token:signToken(u),user:userRow(u)}); });
+app.post('/api/auth/login',(req,res)=>{ const {email='',password=''}=req.body||{};
+  const u=db.prepare('SELECT * FROM users WHERE lower(email)=lower(?)').get(email);
+  if(!u || !checkPw(password,u.password_hash)) return res.status(401).json({error:'Wrong email or password'});
+  res.json({token:signToken(u),user:userRow(u)}); });
+app.get('/api/auth/me',requireLogin,(req,res)=>res.json({user:userRow(req.user)}));
+app.put('/api/auth/profile',requireLogin,(req,res)=>{ const {name,phone,address,password}=req.body||{};
+  db.prepare('UPDATE users SET name=?,phone=?,address=? WHERE id=?')
+    .run(name??req.user.name,phone??req.user.phone,address??req.user.address,req.user.id);
+  if(password){ if(password.length<6) return res.status(400).json({error:'Password must be at least 6 characters'});
+    db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hashPw(password),req.user.id); }
+  res.json({user:userRow(db.prepare('SELECT * FROM users WHERE id=?').get(req.user.id))}); });
+app.get('/api/users',auth,(req,res)=>res.json(db.prepare('SELECT * FROM users ORDER BY created_at DESC').all().map(userRow)));
+app.get('/api/my/orders',requireLogin,(req,res)=>res.json(
+  db.prepare('SELECT * FROM orders WHERE user_id=? ORDER BY created_at DESC,rowid DESC').all(req.user.id).map(orderRow)));
 app.get('/api/health', (req, res) => res.json({ ok: true, products: db.prepare('SELECT COUNT(*) c FROM products').get().c }));
 
 // Products: public read, admin write
@@ -61,12 +110,16 @@ function applyStock(order) {
 }
 app.get('/api/orders', auth, (req, res) =>
   res.json(db.prepare('SELECT * FROM orders ORDER BY created_at DESC,rowid DESC').all().map(orderRow)));
-app.post('/api/orders', auth, (req, res) => {
+app.post('/api/orders', (req, res) => {
+  const u = currentUser(req);
+  const isAdmin = u?.role==='admin' || (ADMIN_PASSWORD && req.headers['x-admin-password']===ADMIN_PASSWORD);
+  if (!u && !isAdmin && ADMIN_PASSWORD) return res.status(401).json({ error: 'Login required' });
   const o = req.body || {}; const id = o.id || uid();
-  db.prepare(`INSERT INTO orders(id,customer,phone,product,size,qty,total,advance,status,due,note,source)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, o.customer || '', o.phone || '', o.product || '', o.size || '',
-    Number(o.qty || 1), Number(o.total) || 0, Number(o.advance) || 0, o.status || 'Confirmed',
-    o.due || '', o.note || '', o.source || 'manual');
+  const linkedUser = isAdmin && o.email ? db.prepare('SELECT id FROM users WHERE lower(email)=lower(?)').get(o.email)?.id : u?.id;
+  db.prepare(`INSERT INTO orders(id,customer,phone,product,size,qty,total,advance,status,due,note,source,user_id)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, o.customer || u?.name || '', o.phone || u?.phone || '', o.product || '', o.size || '',
+    Number(o.qty || 1), Number(o.total) || 0, Number(o.advance) || 0, isAdmin ? (o.status || 'Confirmed') : 'Enquiry',
+    o.due || '', o.note || '', o.source || (u ? 'website' : 'manual'), linkedUser || null);
   const saved = applyStock(db.prepare('SELECT * FROM orders WHERE id=?').get(id));
   res.status(201).json(orderRow(saved));
 });

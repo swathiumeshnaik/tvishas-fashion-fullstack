@@ -3,6 +3,7 @@ import { api } from '../lib/api.js';
 import data from '../data/products.json';
 import { loadDB, saveDB, uid, parseOrderEmail } from '../lib/db.js';
 import { cardCat, cardNote, isKids } from '../lib/shop.js';
+import { getUser, logout } from '../auth/Auth.jsx';
 
 const SEED=[...data.products.map(p=>p.cat==='small'?{...p,cat:'chini'}:isKids(p)?{...p,cat:'chiguru'}:p),...data.chini];
 const CATS={wearables:'Noolu · Wearables',chiguru:'Chiguru · Kids wear',toys:'Chinni · Amigurumi dolls',bags:'Sanchi · Bags',home:'Gruha · Home & Art',saree:'Seregu · Kucchu',chini:'Chini mini · Small things',silk:'Reshme · Silk jewellery'};
@@ -16,7 +17,7 @@ export default function Admin(){
   useEffect(()=>{ (async()=>{ try{
       const [products,orders]=await Promise.all([api('/api/products'),api('/api/orders')]);
       setDb({products,orders}); setBackend(true);
-    }catch(e){ if(String(e.message).includes('password')){ const pw=prompt('Admin password'); if(pw){sessionStorage.setItem('tvishas_admin_password',pw); location.reload();} } }
+    }catch(e){ try{ await api('/api/health'); setBackend(true); }catch{} }
   })(); },[]);
   const [tab,setTab]=useState('products');
   const [form,setForm]=useState(blankP);
@@ -57,10 +58,16 @@ export default function Admin(){
     if(!Array.isArray(d.products)||!Array.isArray(d.orders))throw 0; save(d);alert('Database imported.');}
     catch(e){alert('Wrong JSON file.');}});};
 
+  const me=getUser();
+  if(backend && me?.role!=='admin' && !sessionStorage.getItem('tvishas_admin_password'))
+    return <main className="wrap" style={{padding:24}}><h1>Admin login required</h1>
+      <p>Only the admin account can open this page.</p>
+      <p><a className="btn gold" href="#/login">Login as admin</a></p>
+      <p><button onClick={()=>{const pw=prompt('Or enter admin password');if(pw){sessionStorage.setItem('tvishas_admin_password',pw);location.reload();}}}>Use admin password</button></p></main>;
   const F=({label,children})=><label style={{display:'block',margin:'10px 0'}}>{label}{children}</label>;
   return <main className="wrap" style={{padding:'24px 16px 80px'}}>
     <h1>Tvisha's Admin</h1>
-    <p>Private page — not in public menu. {backend?<b>Node backend + SQLite connected.</b>:<b>Backend not running — saving in this browser.</b>} Export JSON for backup. <a href="#top">← Back to shop</a></p>
+    <p>Private page — admin only. {me&&<>Logged in as {me.email} ({me.role}) <button onClick={logout}>Logout</button></>}  {backend?<b>Node backend + SQLite connected.</b>:<b>Backend not running — saving in this browser.</b>} Export JSON for backup. <a href="#top">← Back to shop</a></p>
     <div className="filters">{[['products','Products & stock'],['orders','Order tracker'],['email','Email order import']].map(([k,l])=>
       <button key={k} className={'chip'+(tab===k?' active':'')} onClick={()=>setTab(k)}>{l}</button>)}
       <button className="chip" onClick={exportJSON}>Export JSON</button>
